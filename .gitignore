@@ -1,0 +1,12 @@
+# Local secrets & OAuth tokens
+.env
+.trakt_tokens.json
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Generated site output (GitHub Actions generates & deploys fresh docs/ automatically)
+# Remove the line below if you want to commit docs/ directly to git
+docs/
