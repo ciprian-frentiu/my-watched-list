@@ -1365,8 +1365,8 @@ def render_html(payload: Dict[str, Any]) -> str:
         </select>
         <select id="jwRegionSelect" aria-label="JustWatch country"></select>
         <div class="view-toggle" role="group" aria-label="View mode">
-          <button id="viewCardsBtn" class="active" type="button">Cards</button>
-          <button id="viewTableBtn" type="button">Table</button>
+          <button id="viewTableBtn" class="active" type="button">Table</button>
+          <button id="viewCardsBtn" type="button">Cards</button>
         </div>
       </div>
     </section>
@@ -1395,7 +1395,7 @@ def render_html(payload: Dict[str, Any]) -> str:
       search: "",
       genre: "all",
       sort: "recent",
-      view: localStorage.getItem("wl_view") || "cards",
+      view: localStorage.getItem("wl_view_v2") || "table",
       jwRegion: localStorage.getItem("wl_jw_region") || DATA.meta.default_justwatch_country || "us",
       theme: localStorage.getItem("wl_theme") || "dark",
     }};
@@ -1697,13 +1697,13 @@ def render_html(payload: Dict[str, Any]) -> str:
 
     document.getElementById("viewCardsBtn").addEventListener("click", () => {{
       state.view = "cards";
-      localStorage.setItem("wl_view", "cards");
+      localStorage.setItem("wl_view_v2", "cards");
       render();
     }});
 
     document.getElementById("viewTableBtn").addEventListener("click", () => {{
       state.view = "table";
-      localStorage.setItem("wl_view", "table");
+      localStorage.setItem("wl_view_v2", "table");
       render();
     }});
 
