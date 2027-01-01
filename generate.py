@@ -12,6 +12,7 @@ Zero external dependencies — uses only the Python 3 standard library.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime as dt
 import html
 import json
@@ -337,20 +338,73 @@ class TraktClient:
         return ratings
 
 
+VALID_VIEWS = ("table", "table_img", "card_row", "cards")
+
+
+def normalize_default_view(raw_value: Optional[str]) -> str:
+    val = (raw_value or "table").strip().lower().replace("-", "_").replace(" ", "_")
+    if val in ("table",):
+        return "table"
+    if val in ("table_img", "table_image", "table_pic", "table_picture", "table_poster", "table_posters"):
+        return "table_img"
+    if val in ("card_row", "single_card", "card_single", "one_card", "row", "list"):
+        return "card_row"
+    if val in ("cards", "card", "grid"):
+        return "cards"
+    return "table"
+
+
 def fetch_tmdb_poster(tmdb_id: Optional[int], media_type: str, tmdb_api_key: str) -> Optional[str]:
-    """Optionally fetch a poster URL from TMDB if TMDB_API_KEY is configured."""
+    """Optionally fetch a poster URL from TMDB (supports both v3 API keys and v4 Bearer tokens)."""
     if not tmdb_id or not tmdb_api_key:
         return None
     endpoint = "movie" if media_type == "movie" else "tv"
-    url = f"{TMDB_API_BASE}/{endpoint}/{tmdb_id}?{urllib.parse.urlencode({'api_key': tmdb_api_key})}"
+    headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+    if tmdb_api_key.startswith("eyJ") and "." in tmdb_api_key:
+        url = f"{TMDB_API_BASE}/{endpoint}/{tmdb_id}"
+        headers["Authorization"] = f"Bearer {tmdb_api_key}"
+    else:
+        url = f"{TMDB_API_BASE}/{endpoint}/{tmdb_id}?{urllib.parse.urlencode({'api_key': tmdb_api_key})}"
     try:
-        data, _ = http_get_json(url, {"Accept": "application/json", "User-Agent": USER_AGENT}, timeout=12, max_retries=2)
+        data, _ = http_get_json(url, headers, timeout=12, max_retries=2)
         poster_path = (data or {}).get("poster_path")
         if poster_path:
             return f"{TMDB_IMAGE_BASE}{poster_path}"
     except Exception:
         return None
     return None
+
+
+def populate_tmdb_posters(items: List[Dict[str, Any]], tmdb_api_key: str) -> int:
+    """Concurrently fetch TMDB poster URLs for all items with a tmdb ID. Returns count fetched."""
+    targets = [
+        item for item in items
+        if (item.get("ids") or {}).get("tmdb") and not item.get("poster")
+    ]
+    if not targets:
+        return 0
+
+    fetched = 0
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        future_map = {
+            pool.submit(
+                fetch_tmdb_poster,
+                (item.get("ids") or {}).get("tmdb"),
+                item.get("type", "movie"),
+                tmdb_api_key,
+            ): item
+            for item in targets
+        }
+        for future in as_completed(future_map):
+            item = future_map[future]
+            try:
+                poster_url = future.result()
+                if poster_url:
+                    item["poster"] = poster_url
+                    fetched += 1
+            except Exception:
+                pass
+    return fetched
 
 
 def build_links(title: str, year: Optional[int], media_type: str, ids: Dict[str, Any], jw_country: str) -> Dict[str, str]:
@@ -405,7 +459,7 @@ def normalize_movies(
         runtime = movie.get("runtime") if isinstance(movie.get("runtime"), int) else None
         plays = int(entry.get("plays") or 1)
 
-        poster = fetch_tmdb_poster(tmdb_id, "movie", tmdb_api_key) if tmdb_api_key else None
+        poster = None
 
         items.append(
             {
@@ -503,7 +557,7 @@ def normalize_shows(
             status = "in_progress"
             status_label = "In Progress"
 
-        poster = fetch_tmdb_poster(tmdb_id, "show", tmdb_api_key) if tmdb_api_key else None
+        poster = None
 
         items.append(
             {
@@ -731,7 +785,8 @@ def assemble_payload(
             "site_title": site_title,
             "trakt_profile_url": f"https://trakt.tv/users/{urllib.parse.quote(username, safe='')}",
             "default_justwatch_country": jw_country.lower() if jw_country.lower() in JUSTWATCH_REGIONS else "us",
-            "default_view": "cards" if default_view == "cards" else "table",
+            "default_view": normalize_default_view(default_view),
+            "has_posters": any(bool(item.get("poster")) for item in all_items),
             "generated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "is_demo": is_demo,
         },
@@ -970,9 +1025,17 @@ def render_html(payload: Dict[str, Any]) -> str:
       color: #fff;
     }}
 
+    .controls-top {{
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }}
+
     .filter-row {{
       display: grid;
-      grid-template-columns: minmax(220px, 1.8fr) repeat(3, minmax(150px, 1fr)) auto;
+      grid-template-columns: minmax(220px, 1.8fr) repeat(3, minmax(150px, 1fr));
       gap: 10px;
       align-items: center;
     }}
@@ -1005,19 +1068,25 @@ def render_html(payload: Dict[str, Any]) -> str:
 
     .view-toggle {{
       display: inline-flex;
+      flex-wrap: wrap;
       border: 1px solid var(--border-strong);
       border-radius: 10px;
       overflow: hidden;
     }}
     .view-toggle button {{
       border: none;
+      border-right: 1px solid var(--border);
       background: var(--bg);
       color: var(--text-muted);
-      padding: 8px 12px;
-      font-size: 0.85rem;
+      padding: 7px 11px;
+      font-size: 0.82rem;
       font-weight: 600;
       cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s ease, color 0.15s ease;
     }}
+    .view-toggle button:last-child {{ border-right: none; }}
+    .view-toggle button:hover {{ color: var(--text); }}
     .view-toggle button.active {{
       background: var(--accent);
       color: #fff;
@@ -1025,19 +1094,121 @@ def render_html(payload: Dict[str, Any]) -> str:
 
     .results-bar {{
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
+      gap: 8px;
       margin-bottom: 14px;
       color: var(--text-muted);
       font-size: 0.9rem;
     }}
 
-    /* Cards Grid */
+    .poster-hint {{
+      font-size: 0.82rem;
+      color: var(--amber);
+    }}
+
+    /* Cards Grid & Single-Row Cards */
     .cards-grid {{
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
       gap: 16px;
     }}
+
+    .cards-single {{
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }}
+
+    .cards-single .card {{
+      flex-direction: row;
+      align-items: stretch;
+    }}
+
+    .cards-single .card-single-poster-wrap {{
+      padding: 16px 0 16px 16px;
+      display: flex;
+      align-items: flex-start;
+      flex-shrink: 0;
+    }}
+
+    .cards-single .poster-lg {{
+      width: 104px;
+      height: 156px;
+      border-radius: 10px;
+      object-fit: cover;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+    }}
+
+    .cards-single .card-single-main {{
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }}
+
+    .cards-single .overview {{
+      -webkit-line-clamp: unset;
+      overflow: visible;
+    }}
+
+    .cards-single .card-links {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }}
+
+    .cards-single .card-links .ext-link {{
+      min-width: 105px;
+      padding: 7px 12px;
+    }}
+
+    @media (max-width: 680px) {{
+      .cards-single .card {{
+        flex-direction: column;
+      }}
+      .cards-single .card-single-poster-wrap {{
+        padding: 16px 16px 0;
+      }}
+      .cards-single .poster-lg {{
+        width: 82px;
+        height: 122px;
+      }}
+    }}
+
+    .table-poster-cell {{
+      width: 62px;
+      padding: 8px 10px 8px 14px;
+    }}
+
+    .table-poster {{
+      width: 46px;
+      height: 69px;
+      border-radius: 6px;
+      object-fit: cover;
+      display: block;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+    }}
+
+    .poster-placeholder {{
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.65rem;
+      font-weight: 800;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--text-soft);
+      background: var(--bg-elevated);
+      border: 1px dashed var(--border-strong);
+      border-radius: 6px;
+    }}
+    .poster-placeholder.sm {{ width: 46px; height: 69px; }}
+    .poster-placeholder.lg {{ width: 104px; height: 156px; font-size: 0.75rem; border-radius: 10px; }}
 
     .card {{
       background: var(--bg-card);
@@ -1343,12 +1514,20 @@ def render_html(payload: Dict[str, Any]) -> str:
     <section class="stats-grid" id="statsGrid"></section>
 
     <section class="controls">
-      <div class="tabs" id="tabs">
-        <button class="tab-btn active" data-tab="all" type="button">All</button>
-        <button class="tab-btn" data-tab="movies" type="button">Movies</button>
-        <button class="tab-btn" data-tab="shows" type="button">All TV Shows</button>
-        <button class="tab-btn" data-tab="in_progress" type="button">In Progress</button>
-        <button class="tab-btn" data-tab="completed" type="button">Completed Shows</button>
+      <div class="controls-top">
+        <div class="tabs" id="tabs">
+          <button class="tab-btn active" data-tab="all" type="button">All</button>
+          <button class="tab-btn" data-tab="movies" type="button">Movies</button>
+          <button class="tab-btn" data-tab="shows" type="button">All TV Shows</button>
+          <button class="tab-btn" data-tab="in_progress" type="button">In Progress</button>
+          <button class="tab-btn" data-tab="completed" type="button">Completed Shows</button>
+        </div>
+        <div class="view-toggle" id="viewToggle" role="group" aria-label="View mode">
+          <button data-view="table" type="button" title="Compact table">Table</button>
+          <button data-view="table_img" type="button" title="Table with TMDB posters">Table + Img</button>
+          <button data-view="card_row" type="button" title="Single card per row">1 Card / Row</button>
+          <button data-view="cards" type="button" title="Multi-column card grid">Cards</button>
+        </div>
       </div>
 
       <div class="filter-row">
@@ -1367,15 +1546,12 @@ def render_html(payload: Dict[str, Any]) -> str:
           <option value="progress">Sort: Progress %</option>
         </select>
         <select id="jwRegionSelect" aria-label="JustWatch country"></select>
-        <div class="view-toggle" role="group" aria-label="View mode">
-          <button id="viewTableBtn" class="active" type="button">Table</button>
-          <button id="viewCardsBtn" type="button">Cards</button>
-        </div>
       </div>
     </section>
 
     <div class="results-bar">
       <span id="resultsCount"></span>
+      <span id="posterHint" class="poster-hint" style="display:none;">Tip: Add a free TMDB_API_KEY secret in GitHub to display poster images.</span>
     </div>
 
     <main id="contentArea"></main>
@@ -1392,15 +1568,17 @@ def render_html(payload: Dict[str, Any]) -> str:
   <script>
     const DATA = JSON.parse(document.getElementById("watchlist-data").textContent);
     const JW_REGIONS = {regions_json};
-    const DEFAULT_VIEW = DATA.meta.default_view === "cards" ? "cards" : "table";
+    const VALID_VIEWS = ["table", "table_img", "card_row", "cards"];
+    const DEFAULT_VIEW = VALID_VIEWS.includes(DATA.meta.default_view) ? DATA.meta.default_view : "table";
     const VIEW_STORAGE_KEY = `wl_view_${{DEFAULT_VIEW}}`;
+    const savedView = localStorage.getItem(VIEW_STORAGE_KEY);
 
     const state = {{
       tab: "all",
       search: "",
       genre: "all",
       sort: "recent",
-      view: localStorage.getItem(VIEW_STORAGE_KEY) || DEFAULT_VIEW,
+      view: VALID_VIEWS.includes(savedView) ? savedView : DEFAULT_VIEW,
       jwRegion: localStorage.getItem("wl_jw_region") || DATA.meta.default_justwatch_country || "us",
       theme: localStorage.getItem("wl_theme") || "dark",
     }};
@@ -1545,41 +1723,46 @@ def render_html(payload: Dict[str, Any]) -> str:
       `;
     }}
 
+    function renderCardInnerParts(item) {{
+      const typeBadge = item.type === "movie"
+        ? `<span class="badge badge-movie">Movie</span>`
+        : `<span class="badge badge-show">TV Show</span>`;
+
+      const statusBadge = item.type === "show"
+        ? `<span class="badge ${{item.status === "completed" ? "badge-completed" : "badge-progress"}}">${{esc(item.status_label)}}</span>`
+        : `<span class="badge badge-completed">Watched</span>`;
+
+      const metaParts = [];
+      if (item.user_rating) metaParts.push(`<span class="rating-pill">★ My Rating: ${{item.user_rating}}/10</span>`);
+      if (item.trakt_rating) metaParts.push(`<span>Trakt: ${{item.trakt_rating}}/10</span>`);
+      if (item.runtime) metaParts.push(`<span>${{item.runtime}} min</span>`);
+      if (item.network) metaParts.push(`<span>${{esc(item.network)}}</span>`);
+      if (item.last_watched_at) metaParts.push(`<span>Last: ${{formatDate(item.last_watched_at)}}</span>`);
+
+      const progressHtml = item.type === "show"
+        ? `<div class="progress-box">
+             <div class="progress-text">
+               <span>${{item.watched_episodes}} / ${{item.aired_episodes}} episodes (${{item.progress_pct}}%)</span>
+               <span>${{item.last_episode ? "Up to " + esc(item.last_episode) : ""}}</span>
+             </div>
+             <div class="progress-track">
+               <div class="progress-fill ${{item.status === "completed" ? "done" : ""}}" style="width:${{item.progress_pct}}%"></div>
+             </div>
+           </div>`
+        : "";
+
+      const genresHtml = (item.genres || []).length
+        ? `<div class="genres">${{item.genres.slice(0, 5).map(g => `<span class="genre-chip">${{esc(g)}}</span>`).join("")}}</div>`
+        : "";
+
+      return {{ typeBadge, statusBadge, metaParts, progressHtml, genresHtml }};
+    }}
+
     function renderCards(items) {{
       return `<div class="cards-grid">${{items.map(item => {{
-        const typeBadge = item.type === "movie"
-          ? `<span class="badge badge-movie">Movie</span>`
-          : `<span class="badge badge-show">TV Show</span>`;
-
-        const statusBadge = item.type === "show"
-          ? `<span class="badge ${{item.status === "completed" ? "badge-completed" : "badge-progress"}}">${{esc(item.status_label)}}</span>`
-          : `<span class="badge badge-completed">Watched</span>`;
-
+        const {{ typeBadge, statusBadge, metaParts, progressHtml, genresHtml }} = renderCardInnerParts(item);
         const posterHtml = item.poster
           ? `<img class="poster" src="${{esc(item.poster)}}" alt="${{esc(item.title)}} poster" loading="lazy" />`
-          : "";
-
-        const metaParts = [];
-        if (item.user_rating) metaParts.push(`<span class="rating-pill">★ My Rating: ${{item.user_rating}}/10</span>`);
-        if (item.trakt_rating) metaParts.push(`<span>Trakt: ${{item.trakt_rating}}/10</span>`);
-        if (item.runtime) metaParts.push(`<span>${{item.runtime}} min</span>`);
-        if (item.network) metaParts.push(`<span>${{esc(item.network)}}</span>`);
-        if (item.last_watched_at) metaParts.push(`<span>Last: ${{formatDate(item.last_watched_at)}}</span>`);
-
-        const progressHtml = item.type === "show"
-          ? `<div class="progress-box">
-               <div class="progress-text">
-                 <span>${{item.watched_episodes}} / ${{item.aired_episodes}} episodes (${{item.progress_pct}}%)</span>
-                 <span>${{item.last_episode ? "Up to " + esc(item.last_episode) : ""}}</span>
-               </div>
-               <div class="progress-track">
-                 <div class="progress-fill ${{item.status === "completed" ? "done" : ""}}" style="width:${{item.progress_pct}}%"></div>
-               </div>
-             </div>`
-          : "";
-
-        const genresHtml = (item.genres || []).length
-          ? `<div class="genres">${{item.genres.slice(0, 4).map(g => `<span class="genre-chip">${{esc(g)}}</span>`).join("")}}</div>`
           : "";
 
         return `
@@ -1602,7 +1785,38 @@ def render_html(payload: Dict[str, Any]) -> str:
       }}).join("")}}</div>`;
     }}
 
-    function renderTable(items) {{
+    function renderCardRows(items) {{
+      return `<div class="cards-single">${{items.map(item => {{
+        const {{ typeBadge, statusBadge, metaParts, progressHtml, genresHtml }} = renderCardInnerParts(item);
+        const posterBlock = item.poster
+          ? `<div class="card-single-poster-wrap"><img class="poster-lg" src="${{esc(item.poster)}}" alt="${{esc(item.title)}} poster" loading="lazy" /></div>`
+          : (DATA.meta.has_posters
+              ? `<div class="card-single-poster-wrap"><div class="poster-placeholder lg">${{item.type === "movie" ? "Movie" : "TV"}}</div></div>`
+              : "");
+
+        return `
+          <article class="card">
+            ${{posterBlock}}
+            <div class="card-single-main">
+              <div class="card-top">
+                <div class="card-head">
+                  <div class="badges">${{typeBadge}}${{statusBadge}}</div>
+                  <h2 class="card-title">${{esc(item.title)}}<span class="card-year">${{item.year ? `(${{item.year}})` : ""}}</span></h2>
+                  <div class="meta-line">${{metaParts.join(" · ")}}</div>
+                </div>
+              </div>
+              <div class="card-body">
+                ${{progressHtml}}
+                ${{item.overview ? `<p class="overview">${{esc(item.overview)}}</p>` : ""}}
+                ${{genresHtml}}
+              </div>
+              <div class="card-links">${{renderLinksHtml(item)}}</div>
+            </div>
+          </article>`;
+      }}).join("")}}</div>`;
+    }}
+
+    function renderTable(items, withPosters) {{
       const rows = items.map(item => {{
         const statusBadge = item.type === "show"
           ? `<span class="badge ${{item.status === "completed" ? "badge-completed" : "badge-progress"}}">${{esc(item.status_label)}}</span>`
@@ -1616,8 +1830,17 @@ def render_html(payload: Dict[str, Any]) -> str:
           ? `<strong style="color:var(--amber)">★ ${{item.user_rating}}/10</strong>`
           : (item.trakt_rating ? `${{item.trakt_rating}}/10` : "—");
 
+        const posterCell = withPosters
+          ? `<td class="table-poster-cell">${{
+              item.poster
+                ? `<img class="table-poster" src="${{esc(item.poster)}}" alt="${{esc(item.title)}} poster" loading="lazy" />`
+                : `<div class="poster-placeholder sm">${{item.type === "movie" ? "Movie" : "TV"}}</div>`
+            }}</td>`
+          : "";
+
         return `
           <tr>
+            ${{posterCell}}
             <td><strong>${{esc(item.title)}}</strong></td>
             <td>${{item.year || "—"}}</td>
             <td>${{statusBadge}}</td>
@@ -1633,6 +1856,7 @@ def render_html(payload: Dict[str, Any]) -> str:
           <table>
             <thead>
               <tr>
+                ${{withPosters ? "<th>Poster</th>" : ""}}
                 <th>Title</th>
                 <th>Year</th>
                 <th>Status</th>
@@ -1651,15 +1875,27 @@ def render_html(payload: Dict[str, Any]) -> str:
       const items = getFilteredItems();
       document.getElementById("resultsCount").textContent = `Showing ${{items.length}} of ${{DATA.items.length}} titles`;
 
-      document.getElementById("viewCardsBtn").classList.toggle("active", state.view === "cards");
-      document.getElementById("viewTableBtn").classList.toggle("active", state.view === "table");
+      document.querySelectorAll("#viewToggle button").forEach(btn => {{
+        btn.classList.toggle("active", btn.dataset.view === state.view);
+      }});
+
+      const posterHint = document.getElementById("posterHint");
+      posterHint.style.display = (state.view === "table_img" && !DATA.meta.has_posters) ? "inline" : "none";
 
       const content = document.getElementById("contentArea");
       if (!items.length) {{
         content.innerHTML = `<div class="empty-state">No movies or TV shows match your current filter.</div>`;
         return;
       }}
-      content.innerHTML = state.view === "table" ? renderTable(items) : renderCards(items);
+      if (state.view === "table") {{
+        content.innerHTML = renderTable(items, false);
+      }} else if (state.view === "table_img") {{
+        content.innerHTML = renderTable(items, true);
+      }} else if (state.view === "card_row") {{
+        content.innerHTML = renderCardRows(items);
+      }} else {{
+        content.innerHTML = renderCards(items);
+      }}
     }}
 
     function showToast(msg) {{
@@ -1700,16 +1936,14 @@ def render_html(payload: Dict[str, Any]) -> str:
       render();
     }});
 
-    document.getElementById("viewCardsBtn").addEventListener("click", () => {{
-      state.view = "cards";
-      localStorage.setItem(VIEW_STORAGE_KEY, "cards");
-      render();
-    }});
-
-    document.getElementById("viewTableBtn").addEventListener("click", () => {{
-      state.view = "table";
-      localStorage.setItem(VIEW_STORAGE_KEY, "table");
-      render();
+    document.querySelectorAll("#viewToggle button").forEach(btn => {{
+      btn.addEventListener("click", () => {{
+        const nextView = btn.dataset.view;
+        if (!VALID_VIEWS.includes(nextView)) return;
+        state.view = nextView;
+        localStorage.setItem(VIEW_STORAGE_KEY, nextView);
+        render();
+      }});
     }});
 
     document.getElementById("themeBtn").addEventListener("click", () => {{
@@ -1766,8 +2000,7 @@ def main() -> int:
     tokens_path = project_root / TOKENS_FILENAME
 
     jw_country = (os.environ.get("JUSTWATCH_COUNTRY") or "ro").strip().lower()
-    raw_default_view = (os.environ.get("DEFAULT_VIEW") or "table").strip().lower()
-    default_view = "cards" if raw_default_view in ("card", "cards") else "table"
+    default_view = normalize_default_view(os.environ.get("DEFAULT_VIEW"))
     output_dir = Path(args.output_dir)
     if not output_dir.is_absolute():
         output_dir = project_root / output_dir
@@ -1895,11 +2128,13 @@ def main() -> int:
                 "          (or 'python generate.py --login') once — no Client Secret needed!\n"
             )
 
-        if tmdb_api_key:
-            print("[INFO] TMDB_API_KEY detected — fetching poster images (this may take a moment)...")
+        movies = normalize_movies(raw_movies, movie_ratings, jw_country)
+        shows = normalize_shows(raw_shows, show_ratings, jw_country)
 
-        movies = normalize_movies(raw_movies, movie_ratings, jw_country, tmdb_api_key)
-        shows = normalize_shows(raw_shows, show_ratings, jw_country, tmdb_api_key)
+        if tmdb_api_key:
+            print("[INFO] TMDB_API_KEY detected — fetching poster images concurrently...")
+            poster_count = populate_tmdb_posters(movies + shows, tmdb_api_key)
+            print(f"[INFO] Loaded {poster_count} poster images from TMDB.")
 
         site_title = custom_title or f"{display_name}'s Movies & TV Shows"
         payload = assemble_payload(

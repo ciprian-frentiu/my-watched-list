@@ -60,8 +60,8 @@ Whenever you mark a movie or episode in your Android app (**TVST / Moviebase / S
    - `TRAKT_CLIENT_ID`: your Trakt Client ID
    - `TRAKT_REFRESH_TOKEN`: copy the `refresh_token` value from your local `.trakt_tokens.json` (created by Step 2)
    - `GH_PAT`: a fine-grained GitHub Personal Access Token for this single repository with **Secrets: Read and write** permission (this lets GitHub Actions save Trakt's rotated `refresh_token` automatically on every sync so it stays logged in forever!)
-   - *(Optional)* `DEFAULT_VIEW`: `table` or `cards` (can be set in either **Secrets** or **Variables** to switch the default layout without making a commit; defaults to `table`)
-   - *(Optional)* `TMDB_API_KEY`: free [TMDB v3 API key](https://www.themoviedb.org/settings/api) for movie/show posters
+   - *(Optional)* `DEFAULT_VIEW`: `table`, `table_img`, `card_row`, or `cards` (can be set in either **Secrets** or **Variables** to switch the default layout without making a commit; defaults to `table`)
+   - *(Optional)* `TMDB_API_KEY`: free [TMDB v3 API key or v4 Read Access Token](https://www.themoviedb.org/settings/api) for movie/show posters (required for real images in `Table + Img` and cards)
 4. *(Optional)* Under the **Variables** tab, add:
    - `SITE_TITLE` (e.g. `Cici's Movies & TV Shows`)
    - `JUSTWATCH_COUNTRY` (e.g. `ro`, `us`, `uk`, `de`, `fr`, `es`, `it`, `ca`, `au`, `nl`)
