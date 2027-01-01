@@ -33,16 +33,16 @@ DEFAULT_REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob"
 TOKENS_FILENAME = ".trakt_tokens.json"
 
 JUSTWATCH_REGIONS: Dict[str, Tuple[str, str]] = {
-    "ro": ("Romania", "cautare"),
+    "ro": ("Romania", "search"),
     "us": ("United States", "search"),
     "uk": ("United Kingdom", "search"),
-    "de": ("Germany", "Suche"),
-    "fr": ("France", "recherche"),
-    "es": ("Spain", "buscar"),
-    "it": ("Italy", "cerca"),
+    "de": ("Germany", "search"),
+    "fr": ("France", "search"),
+    "es": ("Spain", "search"),
+    "it": ("Italy", "search"),
     "ca": ("Canada", "search"),
     "au": ("Australia", "search"),
-    "nl": ("Netherlands", "zoeken"),
+    "nl": ("Netherlands", "search"),
 }
 
 
