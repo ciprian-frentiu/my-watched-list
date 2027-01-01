@@ -541,7 +541,7 @@ def normalize_shows(
     return items
 
 
-def build_demo_dataset(jw_country: str) -> Dict[str, Any]:
+def build_demo_dataset(jw_country: str, default_view: str = "table") -> Dict[str, Any]:
     """Generate realistic demo data so the page can be previewed before adding API keys."""
     demo_movies = [
         {
@@ -696,6 +696,7 @@ def build_demo_dataset(jw_country: str) -> Dict[str, Any]:
         jw_country=jw_country,
         movies=movies,
         shows=shows,
+        default_view=default_view,
         is_demo=True,
     )
 
@@ -707,6 +708,7 @@ def assemble_payload(
     jw_country: str,
     movies: List[Dict[str, Any]],
     shows: List[Dict[str, Any]],
+    default_view: str = "table",
     is_demo: bool = False,
 ) -> Dict[str, Any]:
     in_progress_shows = [s for s in shows if s["status"] == "in_progress"]
@@ -729,6 +731,7 @@ def assemble_payload(
             "site_title": site_title,
             "trakt_profile_url": f"https://trakt.tv/users/{urllib.parse.quote(username, safe='')}",
             "default_justwatch_country": jw_country.lower() if jw_country.lower() in JUSTWATCH_REGIONS else "us",
+            "default_view": "cards" if default_view == "cards" else "table",
             "generated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "is_demo": is_demo,
         },
@@ -1389,13 +1392,15 @@ def render_html(payload: Dict[str, Any]) -> str:
   <script>
     const DATA = JSON.parse(document.getElementById("watchlist-data").textContent);
     const JW_REGIONS = {regions_json};
+    const DEFAULT_VIEW = DATA.meta.default_view === "cards" ? "cards" : "table";
+    const VIEW_STORAGE_KEY = `wl_view_${{DEFAULT_VIEW}}`;
 
     const state = {{
       tab: "all",
       search: "",
       genre: "all",
       sort: "recent",
-      view: localStorage.getItem("wl_view_v2") || "table",
+      view: localStorage.getItem(VIEW_STORAGE_KEY) || DEFAULT_VIEW,
       jwRegion: localStorage.getItem("wl_jw_region") || DATA.meta.default_justwatch_country || "us",
       theme: localStorage.getItem("wl_theme") || "dark",
     }};
@@ -1697,13 +1702,13 @@ def render_html(payload: Dict[str, Any]) -> str:
 
     document.getElementById("viewCardsBtn").addEventListener("click", () => {{
       state.view = "cards";
-      localStorage.setItem("wl_view_v2", "cards");
+      localStorage.setItem(VIEW_STORAGE_KEY, "cards");
       render();
     }});
 
     document.getElementById("viewTableBtn").addEventListener("click", () => {{
       state.view = "table";
-      localStorage.setItem("wl_view_v2", "table");
+      localStorage.setItem(VIEW_STORAGE_KEY, "table");
       render();
     }});
 
@@ -1761,6 +1766,8 @@ def main() -> int:
     tokens_path = project_root / TOKENS_FILENAME
 
     jw_country = (os.environ.get("JUSTWATCH_COUNTRY") or "ro").strip().lower()
+    raw_default_view = (os.environ.get("DEFAULT_VIEW") or "table").strip().lower()
+    default_view = "cards" if raw_default_view in ("card", "cards") else "table"
     output_dir = Path(args.output_dir)
     if not output_dir.is_absolute():
         output_dir = project_root / output_dir
@@ -1768,7 +1775,7 @@ def main() -> int:
 
     if args.demo:
         print("[INFO] Generating demo preview page...")
-        payload = build_demo_dataset(jw_country)
+        payload = build_demo_dataset(jw_country, default_view)
     else:
         username = (os.environ.get("TRAKT_USERNAME") or "").strip()
         client_id = (os.environ.get("TRAKT_CLIENT_ID") or "").strip()
@@ -1902,6 +1909,7 @@ def main() -> int:
             jw_country=jw_country,
             movies=movies,
             shows=shows,
+            default_view=default_view,
             is_demo=False,
         )
 
