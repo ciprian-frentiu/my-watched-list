@@ -42,8 +42,8 @@ jobs:
           TRAKT_REFRESH_TOKEN: ${{ secrets.TRAKT_REFRESH_TOKEN }}
           TRAKT_ACCESS_TOKEN: ${{ secrets.TRAKT_ACCESS_TOKEN }}
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          SITE_TITLE: ${{ vars.SITE_TITLE }}
-          JUSTWATCH_COUNTRY: ${{ vars.JUSTWATCH_COUNTRY || 'ro' }}
+          SITE_TITLE: ${{ secrets.SITE_TITLE || vars.SITE_TITLE }}
+          JUSTWATCH_COUNTRY: ${{ secrets.JUSTWATCH_COUNTRY || vars.JUSTWATCH_COUNTRY || 'ro' }}
           DEFAULT_VIEW: ${{ secrets.DEFAULT_VIEW || vars.DEFAULT_VIEW || 'table' }}
         run: |
           python generate.py --output-dir docs --write-refresh-token /tmp/trakt_refresh_token.txt
