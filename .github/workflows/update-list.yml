@@ -48,13 +48,14 @@ jobs:
           python generate.py --output-dir docs --write-refresh-token /tmp/trakt_refresh_token.txt
 
       - name: Save rotated Trakt refresh token to GitHub Secrets (if GH_PAT is set)
-        if: ${{ secrets.GH_PAT != '' }}
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
         run: |
-          if [ -s /tmp/trakt_refresh_token.txt ]; then
-            gh secret set TRAKT_REFRESH_TOKEN < /tmp/trakt_refresh_token.txt
+          if [ -n "$GH_TOKEN" ] && [ -s /tmp/trakt_refresh_token.txt ]; then
+            gh secret set TRAKT_REFRESH_TOKEN --repo "$GITHUB_REPOSITORY" < /tmp/trakt_refresh_token.txt
             echo "Updated TRAKT_REFRESH_TOKEN secret."
+          else
+            echo "Skipping secret update (GH_PAT not set or no refresh token rotated)."
           fi
 
       - name: Setup GitHub Pages
